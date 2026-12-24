@@ -1,0 +1,64 @@
+import os
+from datetime import date, datetime, time
+from sqlalchemy import CheckConstraint as Check, ForeignKey as FK, Index, func
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column as col
+from sqlalchemy.pool import NullPool
+
+engine = create_async_engine(os.environ["DATABASE_URL"], poolclass=NullPool)
+Session = async_sessionmaker(engine, expire_on_commit=False)
+
+async def get_db():
+    async with Session() as s:
+        yield s
+
+class Base(DeclarativeBase): pass
+
+class User(Base):
+    __tablename__ = "users"
+    __table_args__ = (Check("role in ('viewer','planner','leader','admin')"),)
+    id: Mapped[int] = col(primary_key=True)
+    email: Mapped[str] = col(unique=True)
+    password_hash: Mapped[str]
+    display_name: Mapped[str]
+    role: Mapped[str] = col(default="planner")
+    budget_ceiling: Mapped[float | None]
+
+class Trip(Base):
+    __tablename__ = "trips"
+    id: Mapped[int] = col(primary_key=True)
+    leader_user_id: Mapped[int] = col(FK("users.id"))
+    destination: Mapped[str]
+    start_date: Mapped[date]
+    end_date: Mapped[date]
+    total_budget: Mapped[float]
+    max_participants: Mapped[int]
+    invite_code: Mapped[str] = col(unique=True)
+    status: Mapped[str] = col(default="drafting")
+    created_at: Mapped[datetime] = col(server_default=func.now())
+
+class Member(Base):
+    __tablename__ = "trip_members"
+    __table_args__ = (Check("role in ('viewer','planner','leader')"),)
+    trip_id: Mapped[int] = col(FK("trips.id"), primary_key=True)
+    user_id: Mapped[int] = col(FK("users.id"), primary_key=True)
+    role: Mapped[str]
+
+class Venue(Base):
+    __tablename__ = "venue_metadata"
+    __table_args__ = (Index("ix_venue_geo", "destination", "lat", "lng"),)
+    id: Mapped[str] = col(primary_key=True)
+    destination: Mapped[str]
+    name: Mapped[str]
+    category: Mapped[str]
+    price_per_person: Mapped[float]
+    hours_open: Mapped[time]
+    hours_close: Mapped[time]
+    lat: Mapped[float]
+    lng: Mapped[float]
+    description: Mapped[str]
+
+class VenueTag(Base):
+    __tablename__ = "venue_dietary_tags"
+    venue_id: Mapped[str] = col(FK("venue_metadata.id"), primary_key=True)
+    tag: Mapped[str] = col(primary_key=True)
