@@ -53,7 +53,7 @@ def test_join_capacity_and_socket(c):
 def test_venues(c):
     url = "/api/v1/destinations/Lisbon, Portugal/venues"
     h = user(c)[1]
-    assert len(c.get(url, headers=h).json()["venues"]) == 8
+    assert len(c.get(url, headers=h).json()["venues"]) == 27
     near = c.get(url + "?near=38.7128,-9.1335", headers=h).json()["venues"]
     assert "v7" not in [v["venueId"] for v in near]
     assert c.get(url + "?near=abc", headers=h).status_code == 422

@@ -8,6 +8,12 @@ from sqlalchemy.exc import IntegrityError
 from .auth import check_pw, current_user, decode, hash_pw, require, token
 from .db import Base, Member, Session, Trip, User, Venue, VenueTag, engine, get_db
 from .seed import seed
+from pathlib import Path
+from fastapi.staticfiles import StaticFiles
+from . import rooms
+from .db import RefreshToken
+import jwt
+from sqlalchemy import update
 
 @asynccontextmanager
 async def lifespan(_):
@@ -33,11 +39,21 @@ class NewTrip(BaseModel):
     maxParticipants: int = Field(ge=1, le=50)
     @model_validator(mode="after")
     def dates(self):
+        if self.startDate < date.today(): raise ValueError("startDate is in the past")
         if self.endDate < self.startDate: raise ValueError("endDate is before startDate")
         return self
 
-def tokens(uid):
-    return {"accessToken": token(uid, "access"), "refreshToken": token(uid, "refresh")}
+app.include_router(rooms.router)
+from . import planning
+app.include_router(planning.router)
+
+def jti(t):
+    return jwt.decode(t, options={"verify_signature": False})["jti"]   # call only on verified or new tokens
+
+async def tokens(db, uid):
+    refresh = token(uid, "refresh")
+    db.add(RefreshToken(jti=jti(refresh), user_id=uid)); await db.commit()
+    return {"accessToken": token(uid, "access"), "refreshToken": refresh}
 
 @app.get("/health")
 async def health(db=Depends(get_db)):
@@ -50,18 +66,31 @@ async def register(b: Register, db=Depends(get_db)):
     db.add(u)
     try: await db.commit()
     except IntegrityError: raise HTTPException(409, "Email already registered")
-    return tokens(u.id)
+    return await tokens(db, u.id)
 
 @app.post("/api/v1/auth/login")
 async def login(b: Login, db=Depends(get_db)):
     u = await db.scalar(select(User).where(User.email == b.email.lower()))
     if not u or not check_pw(b.password, u.password_hash):
         raise HTTPException(401, "Wrong email or password")
-    return tokens(u.id)
+    return await tokens(db, u.id)
 
 @app.post("/api/v1/auth/refresh")
-async def refresh(b: Refresh):
-    return tokens(decode(b.refreshToken, "refresh"))
+async def refresh(b: Refresh, db=Depends(get_db)):
+    uid = decode(b.refreshToken, "refresh")
+    used = await db.execute(update(RefreshToken).where(RefreshToken.jti == jti(b.refreshToken),
+                            RefreshToken.revoked.is_(False)).values(revoked=True))
+    if used.rowcount != 1:      # reuse of an old token: end every session for this user
+        await db.execute(update(RefreshToken).where(RefreshToken.user_id == uid).values(revoked=True))
+        await db.commit()
+        raise HTTPException(401, "Refresh token is no longer valid")
+    return await tokens(db, uid)
+
+@app.post("/api/v1/auth/logout", status_code=204)
+async def logout(b: Refresh, db=Depends(get_db)):
+    decode(b.refreshToken, "refresh")
+    await db.execute(update(RefreshToken).where(RefreshToken.jti == jti(b.refreshToken)).values(revoked=True))
+    await db.commit()
 
 @app.post("/api/v1/trips", status_code=201)
 async def create_trip(b: NewTrip, u=Depends(require("planner", "leader", "admin")), db=Depends(get_db)):
@@ -84,6 +113,7 @@ async def join(code: str, u=Depends(current_user), db=Depends(get_db)):
         if n >= t.max_participants: raise HTTPException(409, "Room is full")
         m = Member(trip_id=t.id, user_id=u.id, role="viewer" if u.role == "viewer" else "planner")
         db.add(m); await db.commit()
+        await rooms.notify(t.id, "trip.members.changed")
     return {"tripId": t.id, "role": m.role}
 
 def km(a, b, c, d):
@@ -111,21 +141,7 @@ async def venues(destination: str, near: str | None = None, radiusKm: float = 2,
          "coordinates": {"lat": v.lat, "lng": v.lng}, "description": v.description}
         for v in rows if not point or km(*point, v.lat, v.lng) <= radiusKm]}
 
-@app.websocket("/ws/trips/{trip_id}")
-async def gateway(ws: WebSocket, trip_id: int):
-    await ws.accept()
-    try:
-        # Token goes in the first message so it never lands in URL logs
-        uid = decode((await ws.receive_json())["token"], "access")
-        async with Session() as db:
-            if not await db.get(Member, (trip_id, uid)): raise ValueError
-        await ws.send_json({"event": "trip.sync.ready", "tripId": trip_id, "payload": {}})
-        while True:
-            msg = await ws.receive_json()
-            if msg.get("event") == "trip.sync.ping":
-                await ws.send_json({"event": "trip.sync.pong", "tripId": trip_id,
-                    "payload": {"serverReceivedAt": int(time.time()*1000)}})
-    except WebSocketDisconnect:
-        pass
-    except (HTTPException, KeyError, TypeError, ValueError, AttributeError):
-        await ws.close(code=1008)
+# In production the built React app is served by this same server
+dist = Path(__file__).parent.parent / "client/dist"
+if dist.is_dir():
+    app.mount("/", StaticFiles(directory=dist, html=True))

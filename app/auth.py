@@ -18,7 +18,7 @@ def check_pw(pw, stored):
 
 def token(uid, kind):
     ttl = 900 if kind == "access" else 7 * 86400
-    return jwt.encode({"sub": str(uid), "type": kind, "exp": int(time.time()) + ttl}, SECRET, "HS256")
+    return jwt.encode({"sub": str(uid), "type": kind, "exp": int(time.time()) + ttl, "jti": os.urandom(16).hex()}, SECRET, "HS256")
 
 def decode(t, kind):
     try:

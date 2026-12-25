@@ -15,6 +15,29 @@ Track A (full stack), Option C: FastAPI, PostgreSQL, React.
 - WebSocket auth: first message is `{"token": "<access token>"}`.
 - IDs are integers, not the `tr_` / `u_` strings in the PRD examples.
 
-## Still to do
-Itinerary, chat and interaction tables; refresh-token revocation; board events (Week 2).
-All venues are fictional.
+## Features
+React client (sign in, trips, invite codes, venue filters, live presence, leader role control),
+rotating refresh tokens with reuse detection and logout, 24 fictional Lisbon venues, CI tests.
+
+New endpoints under `/api/v1`: `GET /me`, `GET /trips`, `GET /trips/{id}/members`,
+`PATCH /trips/{id}/members/{userId}`, `POST /auth/logout`. Full reference at `/docs`.
+
+## Data model
+```mermaid
+erDiagram
+  users ||--o{ trip_members : joins
+  trips ||--o{ trip_members : has
+  users ||--o{ refresh_tokens : holds
+  trips ||--o{ itinerary_items : schedules
+  venue_metadata ||--o{ itinerary_items : used_in
+  venue_metadata ||--o{ venue_dietary_tags : tagged
+  trips ||--o{ chat_messages : contains
+  users ||--o{ interactions : records
+```
+
+## Not yet built (Week 2 onward)
+Board editing, chat and AI Concierge. Those tables exist but are unused. Run one server process.
+
+## Map
+Put `VITE_GOOGLE_MAPS_API_KEY=your-key` in `client/.env.local` (never commit it). Enable Maps JavaScript API and
+Places API (New). The map shows nearby restaurants, hotels and guest rooms; it does not show availability or booking.
